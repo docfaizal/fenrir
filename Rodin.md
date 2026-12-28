@@ -3,7 +3,8 @@
 This guide combines and updates the patch-maintenance docs from [`DynamisOp/fenrir`](https://github.com/DynamisOp/fenrir) (with fixes to two ARM64 offset notes) for this `xyzuniverse/fenrir`-based fork, which preserves **separate versioned targets**:
 
 - `rodin` → HyperOS 3 (`bin/rodin.bin`, `OS3.0.300.0.WOJEUXM`)
-- `rodin-os4` → HyperOS 4 (`bin/rodin-os4.bin`, `OS4.0.3.0.XOJCNXM`)
+- `rodin-os4` → HyperOS 4 CN (`bin/rodin-os4.bin`, `OS4.0.3.0.XOJCNXM`)
+- `rodin-os402-in` → HyperOS 4 India (`bin/rodin-os402-in.bin`, `OS4.0.2.0.XOJINXM`, only `bypass_lock_control` differs due to a `-0x17` string-table shift: `00 f8 3b 91` → `00 9c 3b 91`)
 
 > **CRITICAL SAFETY WARNING**
 > Fenrir is **not** a bootloader-unlock exploit. It **only works when the bootloader is already unlocked** (`seccfg = unlocked`), where MediaTek's Preloader skips verifying `bl2_ext`. Flashing a fenrir-patched `lk` onto a **locked** bootloader will **hard-brick** the device.
