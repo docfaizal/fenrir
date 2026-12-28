@@ -1,5 +1,8 @@
 # fenrir
 
+> [!NOTE]
+> **POCO X7 Pro (`rodin`) / GitHub Actions:** See [`Rodin.md`](Rodin.md) for the versioned `rodin` (HyperOS 3) / `rodin-os4` (HyperOS 4) guide, `lk.img` vs `.bin` notes, pattern-update steps, and building patched bootloader images via **Actions → Build Fenrir LK**.
+
 **Language:** [日本語](README_ja-JP.md)
 
 This is a PoC exploit for a vulnerability in the Nothing Phone (2a) / CMF Phone 1 secure boot chain (and possibly other MediaTek devices).

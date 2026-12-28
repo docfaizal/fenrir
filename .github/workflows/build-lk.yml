@@ -1,0 +1,311 @@
+name: Build Fenrir LK
+
+on:
+  workflow_dispatch:
+    inputs:
+      device:
+        description: "Target device profile (from injector/devices.py)"
+        required: true
+        type: choice
+        default: rodin-os4
+        options:
+          - rodin-os4
+          - rodin
+          - duchamp
+          - dash
+          - xaga
+          - plato
+          - pacman
+          - pacmanpro
+          - tetris
+          - peridotl
+          - lg7n
+          - lg8n
+          - lh7n
+          - q25
+      custom_device:
+        description: "Optional custom device profile name (overrides dropdown if set)"
+        required: false
+        type: string
+        default: ""
+      bootloader_path:
+        description: "Optional repo path to stock lk.img/lk.bin (blank = bin/<device>.bin)"
+        required: false
+        type: string
+        default: ""
+      bootloader_url:
+        description: "Optional direct download URL for stock lk.img/lk.bin (overrides path)"
+        required: false
+        type: string
+        default: ""
+      output_name:
+        description: "Optional output base filename (blank = <device>-fenrir)"
+        required: false
+        type: string
+        default: ""
+      output_ext:
+        description: "Output file extension (both are identical raw partition images)"
+        required: true
+        type: choice
+        default: img
+        options:
+          - img
+          - bin
+      build_payload:
+        description: "Build C payload via ARM GCC toolchain (not needed for rodin/rodin-os4)"
+        required: false
+        type: boolean
+        default: false
+      strict_patches:
+        description: "Fail build if any patch pattern is not found or required re-signing is skipped"
+        required: false
+        type: boolean
+        default: true
+
+  push:
+    branches:
+      - main
+    paths:
+      - "injector/**"
+      - "bin/**"
+      - ".github/workflows/build-lk.yml"
+
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "injector/**"
+      - "bin/**"
+      - ".github/workflows/build-lk.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fenrir-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Verify (${{ matrix.device }})
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        device: [rodin, rodin-os4]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install -r requirements.txt
+
+      - name: Syntax check injector scripts
+        run: python3 -m py_compile injector/*.py
+
+      - name: Run strict patch verification
+        env:
+          DEVICE: ${{ matrix.device }}
+        run: |
+          set -euo pipefail
+          DEVICE_LOWER="$(echo "$DEVICE" | tr '[:upper:]' '[:lower:]')"
+          INPUT_BIN="bin/${DEVICE_LOWER}.bin"
+          OUT_IMG="out/${DEVICE_LOWER}-fenrir.img"
+          mkdir -p out
+
+          test -f "$INPUT_BIN" || { echo "::error::Missing $INPUT_BIN"; exit 1; }
+          PYTHONPATH=. python3 -u injector/inject.py "$DEVICE" "$INPUT_BIN" -o "$OUT_IMG" 2>&1 | tee out/build.log
+
+          if grep -q "Warning: Pattern not found" out/build.log; then
+            echo "::error::One or more patch patterns did not match for $DEVICE!"
+            exit 1
+          fi
+          grep -q "Re-signed modified partition 'lk'" out/build.log || {
+            echo "::error::Partition 'lk' was not re-signed!"
+            exit 1
+          }
+          grep -q "Re-signed modified partition 'bl2_ext'" out/build.log || {
+            echo "::error::Partition 'bl2_ext' was not re-signed!"
+            exit 1
+          }
+          test -s "$OUT_IMG" || { echo "::error::Output image is missing or empty!"; exit 1; }
+
+          IN_SIZE="$(stat -c%s "$INPUT_BIN")"
+          OUT_SIZE="$(stat -c%s "$OUT_IMG")"
+          IN_SHA="$(sha256sum "$INPUT_BIN" | awk '{print $1}')"
+          OUT_SHA="$(sha256sum "$OUT_IMG" | awk '{print $1}')"
+          echo "$OUT_SHA  $(basename "$OUT_IMG")" > "${OUT_IMG}.sha256"
+
+          {
+            echo "### Fenrir Verify: \`$DEVICE\`"
+            echo ""
+            echo "| Field | Value |"
+            echo "|---|---|"
+            echo "| Input | \`$INPUT_BIN\` ($IN_SIZE bytes) |"
+            echo "| Input SHA-256 | \`$IN_SHA\` |"
+            echo "| Output | \`$(basename "$OUT_IMG")\` ($OUT_SIZE bytes) |"
+            echo "| Output SHA-256 | \`$OUT_SHA\` |"
+            echo ""
+            echo "<details><summary>Injector Log</summary>"
+            echo ""
+            echo '```text'
+            cat out/build.log
+            echo '```'
+            echo "</details>"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: Build Patched LK
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install -r requirements.txt
+
+      - name: Resolve build configuration
+        id: cfg
+        env:
+          INPUT_DEVICE: ${{ inputs.device }}
+          CUSTOM_DEVICE: ${{ inputs.custom_device }}
+          INPUT_PATH: ${{ inputs.bootloader_path }}
+          INPUT_URL: ${{ inputs.bootloader_url }}
+          INPUT_OUT_NAME: ${{ inputs.output_name }}
+          INPUT_OUT_EXT: ${{ inputs.output_ext }}
+        run: |
+          set -euo pipefail
+          DEVICE="${CUSTOM_DEVICE:-$INPUT_DEVICE}"
+          DEVICE_LOWER="$(echo "$DEVICE" | tr '[:upper:]' '[:lower:]')"
+          OUT_BASE="${INPUT_OUT_NAME:-${DEVICE_LOWER}-fenrir}"
+          OUT_FILE="out/${OUT_BASE}.${INPUT_OUT_EXT}"
+          mkdir -p out work
+
+          if [ -n "$INPUT_URL" ]; then
+            echo "Downloading bootloader image from URL..."
+            curl -fsSL -o "work/input_lk.img" "$INPUT_URL"
+            INPUT_BIN="work/input_lk.img"
+          elif [ -n "$INPUT_PATH" ]; then
+            INPUT_BIN="$INPUT_PATH"
+          else
+            INPUT_BIN="bin/${DEVICE_LOWER}.bin"
+          fi
+
+          if [ ! -s "$INPUT_BIN" ]; then
+            echo "::error::Bootloader image not found or empty: $INPUT_BIN"
+            exit 1
+          fi
+
+          {
+            echo "device=$DEVICE"
+            echo "device_lower=$DEVICE_LOWER"
+            echo "input_bin=$INPUT_BIN"
+            echo "out_file=$OUT_FILE"
+            echo "out_base=$OUT_BASE"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build payload (optional)
+        if: inputs.build_payload == true
+        env:
+          DEVICE: ${{ steps.cfg.outputs.device }}
+          DEVICE_LOWER: ${{ steps.cfg.outputs.device_lower }}
+        run: |
+          set -euo pipefail
+          if [ ! -f "payload/devices/${DEVICE_LOWER}.h" ]; then
+            echo "No payload header for '$DEVICE' (payload/devices/${DEVICE_LOWER}.h); skipping toolchain download."
+            exit 0
+          fi
+          TOOLCHAIN_URL="https://gitlab.arm.com/api/v4/projects/tooling%2Fgnu-toolchains-for-arm/packages/generic/gnu-toolchain/15.3.rel1/arm-gnu-toolchain-15.3.rel1-x86_64-aarch64-none-elf.tar.xz"
+          TOOLCHAIN_ARCHIVE="arm-gnu-toolchain-15.3.rel1-x86_64-aarch64-none-elf.tar.xz"
+          TOOLCHAIN_DIR="arm-gnu-toolchain-15.3.rel1-x86_64-aarch64-none-elf"
+          curl -fsSL -o "$TOOLCHAIN_ARCHIVE" "$TOOLCHAIN_URL"
+          tar -xf "$TOOLCHAIN_ARCHIVE"
+          rm -f "$TOOLCHAIN_ARCHIVE"
+          export PATH="$(pwd)/${TOOLCHAIN_DIR}/bin:$PATH"
+          (cd payload && make clean && make DEVICE="$DEVICE" all -j"$(nproc)")
+
+      - name: Patch bootloader image
+        env:
+          DEVICE: ${{ steps.cfg.outputs.device }}
+          INPUT_BIN: ${{ steps.cfg.outputs.input_bin }}
+          OUT_FILE: ${{ steps.cfg.outputs.out_file }}
+          STRICT: ${{ inputs.strict_patches }}
+        run: |
+          set -euo pipefail
+          PYTHONPATH=. python3 -u injector/inject.py "$DEVICE" "$INPUT_BIN" -o "$OUT_FILE" 2>&1 | tee out/build.log
+
+          if [ "$STRICT" = "true" ]; then
+            if grep -q "Warning: Pattern not found" out/build.log; then
+              echo "::error::Strict patch check failed: one or more patterns were not found! See build.log."
+              exit 1
+            fi
+            if ! grep -q "Re-signed modified partition 'lk'" out/build.log; then
+              echo "::error::Strict patch check failed: partition 'lk' was not re-signed!"
+              exit 1
+            fi
+            if ! grep -q "Re-signed modified partition 'bl2_ext'" out/build.log; then
+              echo "::error::Strict patch check failed: partition 'bl2_ext' was not re-signed!"
+              exit 1
+            fi
+          fi
+
+          if [ ! -s "$OUT_FILE" ]; then
+            echo "::error::Output file missing or empty: $OUT_FILE"
+            exit 1
+          fi
+
+          IN_SIZE="$(stat -c%s "$INPUT_BIN")"
+          OUT_SIZE="$(stat -c%s "$OUT_FILE")"
+          IN_SHA="$(sha256sum "$INPUT_BIN" | awk '{print $1}')"
+          OUT_SHA="$(sha256sum "$OUT_FILE" | awk '{print $1}')"
+          OUT_BASENAME="$(basename "$OUT_FILE")"
+          (cd out && sha256sum "$OUT_BASENAME" > "${OUT_BASENAME}.sha256")
+
+          {
+            echo "### Fenrir Build Summary"
+            echo ""
+            echo "| Field | Value |"
+            echo "|---|---|"
+            echo "| Device Profile | \`$DEVICE\` |"
+            echo "| Input | \`$INPUT_BIN\` ($IN_SIZE bytes) |"
+            echo "| Input SHA-256 | \`$IN_SHA\` |"
+            echo "| Output | \`$OUT_BASENAME\` ($OUT_SIZE bytes) |"
+            echo "| Output SHA-256 | \`$OUT_SHA\` |"
+            echo "| Strict Patch Check | \`$STRICT\` |"
+            echo ""
+            echo "> **Reminder:** Only flash to an **unlocked** bootloader slot (\`fastboot flash lk_a $OUT_BASENAME\` or \`lk_b\`). Keep your stock \`lk.img\` backup."
+            echo ""
+            echo "<details><summary>Full Injector Log</summary>"
+            echo ""
+            echo '```text'
+            cat out/build.log
+            echo '```'
+            echo "</details>"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload patched LK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.cfg.outputs.out_base }}
+          path: |
+            ${{ steps.cfg.outputs.out_file }}
+            ${{ steps.cfg.outputs.out_file }}.sha256
+            out/build.log
+          if-no-files-found: error
+          retention-days: 30
