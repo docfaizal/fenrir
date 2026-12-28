@@ -118,12 +118,14 @@ Warning: Pattern not found for patch 'bypass_sku_check'
    ./inject.sh rodin-os4 /path/to/stock_lk.img -o rodin-os4-fenrir.img
    ```
    Verify **every** patch reports `Successfully applied patch ...` with **zero** `Warning: Pattern not found` lines, and that `lk`, `bl2_ext`, and `aee` are all re-signed.
-3. **Keep an untouched stock backup & flash to your active slot (unlocked BL only):**
+3. **Keep untouched stock backups & flash both slots with the ENG Preloader (unlocked BL only):**
    ```bash
-   fastboot getvar current-slot
-   fastboot flash lk_a rodin-os4-fenrir.img   # or lk_b if current-slot is b
+   fastboot flash lk_ab rodin-os402-in-fenrir.img
+   fastboot flash preloader_ab preloader_rodin.bin
    ```
-   *(If something fails to boot, re-flash your untouched stock `lk.img` to the same slot in fastboot.)*
+   - **Format Data after flashing** (back up personal files first) so `/data` encryption keys and TEE/Keystore state are recreated under the new Fenrir Green/locked boot state.
+   - **Disable MTE (Memory Tagging Extension)** in your ROM/device setup to counter the known side effect of the `MT6899` ENG Preloader.
+   - *(If something fails to boot, re-flash your untouched stock `lk.img` and stock preloader in fastboot.)*
 
 ---
 
